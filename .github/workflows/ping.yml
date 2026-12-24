@@ -1,0 +1,15 @@
+name: ping
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: smoke
+        run: echo "actions-ok"
