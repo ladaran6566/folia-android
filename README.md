@@ -13,9 +13,9 @@
 
 ## 发布一个新版本
 
-在 Releases 页面新建发布，Tag 形如 `v0.8.5`，上传新的 `Folia-Android-0.8.5.apk`；可再把 `update.json` 作为附件上传，写入准确的 `versionCode` 与 `sha256`。
+推送到 main、每天定时任务或手动触发 `Build Android APK` 工作流时，会拉取上游 folia-major 的最新正式版，按 `port/` 内的覆盖文件构建并发布 `v<版本>`。
 
-`versionCode` 规则：`major*10000 + minor*100 + patch`（0.8.4 → 80400）。
+`versionCode` 规则：`major*10000 + minor*100 + patch`（0.8.4 → 804）。
 
 ## 构建方式
 
