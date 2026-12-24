@@ -1,0 +1,145 @@
+name: Build Android APK
+
+# 把上游 folia-major 的最新正式版转换为 Android APK 并发布到本仓库 Releases。
+# 手机端 App 的自动更新默认读取本仓库的「最新发布」（/releases/latest）。
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+      ver: ${{ steps.ver.outputs.ver }}
+      code: ${{ steps.ver.outputs.code }}
+      exists: ${{ steps.ver.outputs.exists }}
+    steps:
+      - name: Resolve upstream release
+        id: ver
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG=$(curl -fsSL https://api.github.com/repos/chthollyphile/folia-major/releases/latest | python3 -c "import sys,json;print(json.load(sys.stdin)['tag_name'])")
+          VER="${TAG#v}"
+          CODE=$(python3 -c "v='${VER}'.split('-')[0].split('.'); print(int(v[0])*10000 + (int(v[1]) if len(v)>1 else 0)*100 + (int(v[2]) if len(v)>2 else 0))")
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "ver=$VER" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
+          if curl -fsS -o /dev/null -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/v${VER}"; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "已存在 v${VER} 的发布，跳过构建。"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "上游最新 ${TAG}（versionCode ${CODE}），开始构建。"
+          fi
+
+  build:
+    needs: resolve
+    if: needs.resolve.outputs.exists != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release repo
+        uses: actions/checkout@v4
+
+      - name: Extract port overlay
+        run: base64 -d port.tar.gz.b64 | tar xzf -
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Setup JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Clone upstream at ${{ needs.resolve.outputs.tag }}
+        run: git clone --depth 1 --branch "${{ needs.resolve.outputs.tag }}" https://github.com/chthollyphile/folia-major.git upstream
+
+      - name: Install dependencies
+        working-directory: upstream
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        run: |
+          npm ci --no-audit --no-fund
+          npm i --no-audit --no-fund @capacitor/core@8.4.2 @capacitor/android@8.4.2 @capacitor/status-bar@8.0.3 @capacitor/splash-screen@8.0.2 @capacitor/browser@8.0.4
+          npm i -D --no-audit --no-fund @capacitor/cli@8.4.2
+
+      - name: Apply web port (Capacitor)
+        run: node port/apply.mjs web upstream
+
+      - name: Build web
+        working-directory: upstream
+        env:
+          FOLIA_BUILD_TARGET: capacitor
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: npx vite build
+
+      - name: Add Android platform
+        working-directory: upstream
+        run: npx cap add android
+
+      - name: Apply Android port
+        run: node port/apply.mjs android upstream
+
+      - name: Generate Android icons and splash
+        working-directory: upstream
+        run: |
+          mkdir -p assets
+          cp build/icon.png assets/logo.png
+          convert -size 2732x2732 xc:'#09090b' assets/splash.png
+          convert -size 2732x2732 xc:'#09090b' assets/splash-dark.png
+          npx --yes @capacitor/assets@3.0.5 generate --android \
+            --iconBackgroundColor '#09090b' --iconBackgroundColorDark '#09090b' \
+            --splashBackgroundColor '#09090b' --splashBackgroundColorDark '#09090b'
+
+      - name: Build release APK
+        working-directory: upstream/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Publish release
+        working-directory: upstream
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.resolve.outputs.ver }}
+          CODE: ${{ needs.resolve.outputs.code }}
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          NAME="Folia-Android-${VER}.apk"
+          cp "$APK" "$NAME"
+          SHA=$(sha256sum "$NAME" | cut -d' ' -f1)
+          SIZE=$(stat -c%s "$NAME")
+          URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VER}/${NAME}"
+          cat > update.json <<EOF
+          {
+            "versionName": "${VER}",
+            "versionCode": ${CODE},
+            "apkUrl": "${URL}",
+            "sha256": "${SHA}",
+            "size": ${SIZE},
+            "notes": "跟进上游 folia-major ${VER} 的 Android 构建"
+          }
+          EOF
+          gh release create "v${VER}" "$NAME" update.json \
+            --title "Folia Android ${VER}" \
+            --notes "由 folia-major ${VER} 转换的 Android APK（Capacitor 8 容器 + 应用内自动更新）。"
+          gh release delete v0.0.0-probe --yes --cleanup-tag || true
