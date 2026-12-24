@@ -147,7 +147,10 @@ jobs:
           CODE: ${{ needs.resolve.outputs.code }}
         run: |
           set -euo pipefail
-          APK=android/app/build/outputs/apk/release/app-release.apk
+          trap 'echo "::error title=Publish release failed::line ${LINENO} exit $?; apk dir: $(ls -l android/app/build/outputs/apk/release/ 2>&1 | tr "\n" " ")"' ERR
+          ls -l android/app/build/outputs/apk/release/ || true
+          APK=$(ls android/app/build/outputs/apk/release/app-release*.apk | head -n1)
+          echo "APK=$APK"
           NAME="Folia-Android-${VER}.apk"
           cp "$APK" "$NAME"
           SHA=$(sha256sum "$NAME" | cut -d' ' -f1)
@@ -164,14 +167,15 @@ jobs:
             "notes": "跟进上游 folia-major ${VER} 的 Android 构建"
           }
           EOF
+          cat update.json
           # 允许覆盖重建同一版本（例如移植层更新）
-          gh release delete "v${VER}" --yes --cleanup-tag || true
-          gh release create "v${VER}" "$NAME" update.json \
+          gh -R "${GITHUB_REPOSITORY}" release delete "v${VER}" --yes --cleanup-tag || true
+          gh -R "${GITHUB_REPOSITORY}" release create "v${VER}" "$NAME" update.json \
             --latest \
             --title "Folia Android ${VER}" \
             --notes "由 folia-major ${VER} 转换的 Android APK（Capacitor 8 容器 + 应用内自动更新）。"
           # 清掉早先的权限探测发布
-          gh release delete v0.0.0-probe --yes --cleanup-tag || true
+          gh -R "${GITHUB_REPOSITORY}" release delete v0.0.0-probe --yes --cleanup-tag || true
           # 同步最新清单到 main 分支（jsDelivr 备用更新源读取 latest.json）
           cp update.json "$GITHUB_WORKSPACE/latest.json"
           cd "$GITHUB_WORKSPACE"
