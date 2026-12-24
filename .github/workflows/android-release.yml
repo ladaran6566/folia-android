@@ -1,7 +1,8 @@
 name: Build Android APK
 
 # 把上游 folia-major 的最新正式版转换为 Android APK 并发布到本仓库 Releases。
-# 手机端 App 的自动更新默认读取本仓库的「最新发布」（/releases/latest）。
+# 手机端 App 的自动更新默认读取本仓库的「最新发布」（/releases/latest），
+# 以及 main 分支的 latest.json（jsDelivr 备用源）。
 
 on:
   push:
@@ -16,6 +17,10 @@ permissions:
 concurrency:
   group: android-release
   cancel-in-progress: false
+
+env:
+  # 移植层版本：改动 port/ 覆盖包后 +1，已有发布里的 port 不一致时会被重新构建替换。
+  PORT_VERSION: '2'
 
 jobs:
   resolve:
@@ -38,12 +43,26 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "ver=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
-          if curl -fsS -o /dev/null -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/v${VER}"; then
+          CUR_PORT=0
+          if REL=$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/v${VER}"); then
+            MAN=$(printf '%s' "$REL" | python3 -c "
+          import sys, json
+          r = json.load(sys.stdin)
+          for a in r.get('assets', []):
+              if a.get('name') == 'update.json':
+                  print(a.get('browser_download_url', ''))
+                  break
+          ")
+            if [ -n "$MAN" ]; then
+              CUR_PORT=$(curl -fsSL "$MAN" | python3 -c "import sys,json;print(json.load(sys.stdin).get('port',0))" || echo 0)
+            fi
+          fi
+          if [ "$CUR_PORT" = "${PORT_VERSION}" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
-            echo "已存在 v${VER} 的发布，跳过构建。"
+            echo "已存在 v${VER}（port ${CUR_PORT}）的发布，跳过构建。"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
-            echo "上游最新 ${TAG}（versionCode ${CODE}），开始构建。"
+            echo "需要构建 ${TAG}（versionCode ${CODE}，port ${PORT_VERSION}）。"
           fi
 
   build:
@@ -55,7 +74,10 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Extract port overlay
-        run: base64 -d port.tar.gz.b64 | tar xzf -
+        run: |
+          base64 -d port.tar.gz.b64 | tar xzf -
+          # 松散覆盖文件：不在 tar 包内，便于后续单独更新
+          cp -f overrides/AppUpdaterPlugin.java port/files/android/AppUpdaterPlugin.java
 
       - name: Setup Node 24
         uses: actions/setup-node@v4
@@ -63,7 +85,7 @@ jobs:
           node-version: 24
 
       - name: Setup JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
@@ -103,8 +125,8 @@ jobs:
         run: |
           mkdir -p assets
           cp build/icon.png assets/logo.png
-          convert -size 2732x2732 xc:'#09090b' assets/splash.png
-          convert -size 2732x2732 xc:'#09090b' assets/splash-dark.png
+          node "$GITHUB_WORKSPACE/overrides/gen-solid-png.mjs" assets/splash.png 2732 2732 "#09090b"
+          cp assets/splash.png assets/splash-dark.png
           npx --yes @capacitor/assets@3.0.5 generate --android \
             --iconBackgroundColor '#09090b' --iconBackgroundColorDark '#09090b' \
             --splashBackgroundColor '#09090b' --splashBackgroundColorDark '#09090b'
@@ -136,10 +158,23 @@ jobs:
             "apkUrl": "${URL}",
             "sha256": "${SHA}",
             "size": ${SIZE},
+            "port": ${PORT_VERSION},
             "notes": "跟进上游 folia-major ${VER} 的 Android 构建"
           }
           EOF
+          # 允许覆盖重建同一版本（例如移植层更新）
+          gh release delete "v${VER}" --yes --cleanup-tag || true
           gh release create "v${VER}" "$NAME" update.json \
+            --latest \
             --title "Folia Android ${VER}" \
             --notes "由 folia-major ${VER} 转换的 Android APK（Capacitor 8 容器 + 应用内自动更新）。"
+          # 清掉早先的权限探测发布
           gh release delete v0.0.0-probe --yes --cleanup-tag || true
+          # 同步最新清单到 main 分支（jsDelivr 备用更新源读取 latest.json）
+          cp update.json "$GITHUB_WORKSPACE/latest.json"
+          cd "$GITHUB_WORKSPACE"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git config user.name "github-actions[bot]"
+          git add latest.json
+          git commit -m "chore: 更新最新版本清单 v${VER}（port ${PORT_VERSION}）" || true
+          git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:main
