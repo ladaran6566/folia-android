@@ -1,0 +1,9 @@
+{
+  "versionName": "0.8.4",
+  "versionCode": 804,
+  "apkUrl": "https://github.com/ladaran6566/folia-android/releases/download/v0.8.4/Folia-Android-0.8.4.apk",
+  "sha256": "2f5b7202d52a5c97b6e67b658e08d8640f29d5eae644feb4d2c1749b748ad0cd",
+  "size": 16522660,
+  "port": 2,
+  "notes": "跟进上游 folia-major 0.8.4 的 Android 构建"
+}
